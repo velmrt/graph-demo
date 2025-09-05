@@ -293,19 +293,8 @@ class CodeParser:
             
             # Если парсеры не включены, возвращаем базовую информацию о файле
             if not self.parsers_enabled:
-                # Добавляем фиктивный символ для демонстрации
-                if extension in ['.py', '.js', '.jsx', '.ts', '.tsx', '.java', '.c', '.cpp', '.h', '.hpp']:
-                    result["symbols"] = [
-                        {
-                            "id": str(uuid.uuid4()),
-                            "name": f"Демо-символ для {file_name}",
-                            "type": "demo",
-                            "location": {
-                                "start": {"row": 1, "column": 0},
-                                "end": {"row": 1, "column": 10}
-                            }
-                        }
-                    ]
+                # В режиме древовидного отображения не добавляем демо-символы
+                result["symbols"] = []
                 return result
             
             # Проверяем, поддерживается ли формат файла для парсинга

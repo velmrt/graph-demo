@@ -30,7 +30,7 @@ class GraphBuilder:
         self.level_height = 400  # Вертикальное расстояние между уровнями (значительно увеличено для большей высоты графа)
         self.node_spacing = 250  # Горизонтальное расстояние между узлами
     
-    def build_graph(self, file_tree, parsed_files, import_based=False):
+    def build_graph(self, file_tree, parsed_files, import_based=False, tree_view=False):
         """
         Строит граф на основе дерева файлов и результатов парсинга
         
@@ -39,10 +39,13 @@ class GraphBuilder:
         - parsed_files: результаты парсинга файлов
         - import_based: если True, строит граф на основе импортов,
                        если False, строит граф на основе структуры файлов
+        - tree_view: если True, строит граф в виде дерева файловой структуры
         """
         self.import_based = import_based
         
-        if import_based:
+        if tree_view:
+            return self.build_tree_graph(file_tree)
+        elif import_based:
             return self.build_import_based_graph(parsed_files)
         else:
             return self.build_file_based_graph(file_tree, parsed_files)
@@ -57,8 +60,9 @@ class GraphBuilder:
         # Добавляем узлы из дерева файлов
         self._add_file_tree_nodes(file_tree, nodes, None, edges)
         
-        # Добавляем узлы для символов из файлов
-        self._add_symbol_nodes(parsed_files, nodes, edges)
+        # Добавляем узлы для символов из файлов, но не игнорируем демо-символы полностью,
+        # чтобы обеспечить полную связность графа
+        self._add_symbol_nodes(parsed_files, nodes, edges, ignore_demo=False)
         
         # Если граф пустой или содержит только корневой узел, создаем демо-граф
         if len(nodes) <= 1:
@@ -67,6 +71,9 @@ class GraphBuilder:
         
         # Проверка валидности рёбер - удаление рёбер, которые ссылаются на несуществующие узлы
         valid_edges = self._validate_edges(nodes, edges)
+        
+        # Проверяем связность графа перед применением иерархии
+        self._ensure_graph_connectivity(nodes, valid_edges)
         
         # Применяем иерархическую структуру к узлам (добавляем начальные позиции)
         self._apply_hierarchical_layout(nodes, valid_edges)
@@ -345,9 +352,15 @@ class GraphBuilder:
             for child in node['children']:
                 self._add_file_tree_nodes(child, nodes_list, node['id'], edges_list)
     
-    def _add_symbol_nodes(self, parsed_files, nodes_list, edges_list):
+    def _add_symbol_nodes(self, parsed_files, nodes_list, edges_list, ignore_demo=False):
         """
         Добавляет узлы для символов из файлов и создает связи между ними
+        
+        Параметры:
+        - parsed_files: результаты парсинга файлов
+        - nodes_list: список узлов для добавления
+        - edges_list: список рёбер для добавления
+        - ignore_demo: если True, игнорирует демо-символы
         """
         # Словарь для быстрого поиска файла по ID
         file_ids = {}
@@ -363,15 +376,37 @@ class GraphBuilder:
             # Создаем структуру родитель-потомок для символов внутри файла
             symbols_by_id = {}
             
+            # Сначала соберем все символы, чтобы потом корректно создать связи
+            file_symbols = []
             for symbol in file['symbols']:
+                # Проверяем, является ли символ демо-символом (более точная проверка)
+                is_demo = (symbol['type'] == 'demo' or
+                          (symbol['name'] is not None and
+                           ('демо' in symbol['name'].lower() or
+                            'demo' in symbol['name'].lower())))
+                
+                # Пропускаем демо-символы, если указано их игнорировать
+                if ignore_demo and is_demo:
+                    continue
+                
                 symbol_id = symbol['id']
                 symbols_by_id[symbol_id] = symbol
                 
-                # Создаем узел для символа
+                # Добавляем в список символов, которые нужно обработать
+                file_symbols.append(symbol)
+                
+                # Создаем узел для символа с очищенным именем
+                clean_label = symbol['name']
+                # Удаляем префикс "демо" или "demo" для отображения
+                if is_demo and not ignore_demo:
+                    clean_label = clean_label.replace("демо ", "").replace("demo ", "")
+                    clean_label = clean_label.replace("Демо ", "").replace("Demo ", "")
+                
                 node = {
                     'id': symbol_id,
-                    'label': symbol['name'],
+                    'label': clean_label,  # Используем очищенное имя
                     'type': symbol['type'],
+                    'isDemo': is_demo,  # Помечаем демо-символы для возможной фильтрации на фронтенде
                     'style': {
                         'fill': self.colors.get(symbol['type'], self.default_node_color)
                     }
@@ -388,8 +423,8 @@ class GraphBuilder:
                 }
                 edges_list.append(edge)
             
-            # Добавляем связи между символами в файле (например, если функция находится внутри класса)
-            for symbol in file['symbols']:
+            # Добавляем связи между символами в файле после создания всех узлов
+            for symbol in file_symbols:
                 if 'parent' in symbol and symbol['parent']:
                     parent_id = symbol['parent']
                     
@@ -402,6 +437,32 @@ class GraphBuilder:
                             }
                         }
                         edges_list.append(edge)
+                
+                # Также создаем дополнительные связи для улучшения связанности графа
+                # Соединяем символы одного типа внутри файла, если они еще не соединены
+                for other_symbol in file_symbols:
+                    if symbol['id'] != other_symbol['id'] and symbol['type'] == other_symbol['type']:
+                        # Проверяем, существует ли уже связь между этими символами
+                        edge_exists = False
+                        for edge in edges_list:
+                            if (edge['source'] == symbol['id'] and edge['target'] == other_symbol['id']) or \
+                               (edge['source'] == other_symbol['id'] and edge['target'] == symbol['id']):
+                                edge_exists = True
+                                break
+                        
+                        if not edge_exists and not ('parent' in symbol and symbol['parent'] == other_symbol['id']) and \
+                           not ('parent' in other_symbol and other_symbol['parent'] == symbol['id']):
+                            # Создаем связь между символами одного типа
+                            edge = {
+                                'source': symbol['id'],
+                                'target': other_symbol['id'],
+                                'style': {
+                                    'stroke': '#CCCCCC',  # Более светлый цвет для дополнительных связей
+                                    'lineDash': [3, 3],   # Пунктирная линия для различения
+                                    'strokeOpacity': 0.6  # Полупрозрачная линия
+                                }
+                            }
+                            edges_list.append(edge)
             
             # Анализируем импорты для создания связей между файлами
             self._process_imports(file, file_ids, nodes_list, edges_list)
@@ -879,6 +940,583 @@ class GraphBuilder:
             'label': label
         }
         edges_list.append(edge)
+    
+    def _clean_file_tree_demo_symbols(self, file_tree):
+        """
+        Рекурсивно удаляет демо-символы из дерева файлов
+        """
+        # Создаем копию структуры, чтобы не изменять оригинал
+        cleaned_tree = file_tree.copy()
+        
+        # Очищаем имена от префикса "демо"
+        if 'name' in cleaned_tree and cleaned_tree['name']:
+            name = cleaned_tree['name']
+            if 'демо' in name.lower() or 'demo' in name.lower():
+                name = name.replace('демо ', '').replace('Демо ', '').replace('demo ', '').replace('Demo ', '')
+                cleaned_tree['name'] = name
+        
+        # Рекурсивно обрабатываем дочерние элементы
+        if 'children' in cleaned_tree and cleaned_tree['children']:
+            cleaned_children = []
+            for child in cleaned_tree['children']:
+                cleaned_child = self._clean_file_tree_demo_symbols(child)
+                # Пропускаем узлы, которые явно помечены как демо
+                if cleaned_child.get('type') != 'demo':
+                    cleaned_children.append(cleaned_child)
+            cleaned_tree['children'] = cleaned_children
+            
+        return cleaned_tree
+    
+    def _ensure_graph_connectivity(self, nodes, edges):
+        """
+        Обеспечивает связность графа, добавляя необходимые связи
+        между несвязанными узлами для лучшего отображения
+        """
+        if len(nodes) <= 1:
+            return  # Не нужно обеспечивать связность для одиночного узла
+        
+        # Создаем множества для отслеживания связанных узлов
+        connected_nodes = set()
+        node_ids = {node['id'] for node in nodes}
+        
+        # Строим граф связности на основе существующих рёбер
+        for edge in edges:
+            connected_nodes.add(edge['source'])
+            connected_nodes.add(edge['target'])
+        
+        # Находим несвязанные узлы
+        disconnected_nodes = node_ids - connected_nodes
+        
+        # Если есть несвязанные узлы, соединяем их с ближайшими по типу
+        if disconnected_nodes:
+            print(f"Обнаружено {len(disconnected_nodes)} несвязанных узлов. Добавляем связи...")
+            
+            # Словарь узлов по типам
+            nodes_by_type = {}
+            for node in nodes:
+                node_type = node.get('type', 'unknown')
+                if node_type not in nodes_by_type:
+                    nodes_by_type[node_type] = []
+                nodes_by_type[node_type].append(node)
+            
+            # Для каждого несвязанного узла
+            for node_id in disconnected_nodes:
+                # Находим узел по ID
+                disconnected_node = next((node for node in nodes if node['id'] == node_id), None)
+                if not disconnected_node:
+                    continue
+                    
+                # Ищем узел того же типа, который уже связан
+                node_type = disconnected_node.get('type', 'unknown')
+                
+                # Ищем подходящий узел для связи
+                connected_same_type = [
+                    node for node in nodes_by_type.get(node_type, [])
+                    if node['id'] in connected_nodes and node['id'] != node_id
+                ]
+                
+                if connected_same_type:
+                    # Связываем с первым найденным узлом того же типа
+                    target_node = connected_same_type[0]
+                    edge = {
+                        'source': node_id,
+                        'target': target_node['id'],
+                        'style': {
+                            'stroke': '#AAAAAA',  # Серый цвет для автоматических связей
+                            'lineWidth': 1,
+                            'lineDash': [3, 3],   # Пунктирная линия
+                            'strokeOpacity': 0.5  # Полупрозрачность
+                        }
+                    }
+                    edges.append(edge)
+                    connected_nodes.add(node_id)  # Помечаем узел как связанный
+                else:
+                    # Если нет узлов того же типа, связываем с любым связанным узлом
+                    if connected_nodes:
+                        target_id = next(iter(connected_nodes))
+                        edge = {
+                            'source': node_id,
+                            'target': target_id,
+                            'style': {
+                                'stroke': '#AAAAAA',
+                                'lineWidth': 1,
+                                'lineDash': [3, 3],
+                                'strokeOpacity': 0.5
+                            }
+                        }
+                        edges.append(edge)
+                        connected_nodes.add(node_id)
+    
+    def build_tree_graph(self, file_tree):
+        """
+        Строит граф в виде дерева файлов, соответствующий структуре проекта
+        без символов внутри файлов - только чистая файловая структура
+        """
+        nodes = []
+        edges = []
+        
+        print("Построение графа в виде дерева файлов...")
+        
+        # Удаляем любые демо-символы из файлов перед построением графа
+        # Используем рекурсивный метод для очистки дерева файлов
+        file_tree = self._clean_file_tree_demo_symbols(file_tree)
+        
+        # Добавляем узлы из дерева файлов с иерархической структурой
+        # В режиме строгого дерева мы игнорируем символы внутри файлов
+        self._add_file_tree_nodes_for_tree(file_tree, nodes, None, edges)
+        
+        # Если граф пуст, создаем демо-граф
+        if len(nodes) == 0:
+            print(f"Предупреждение: Граф дерева файлов пуст. Создаем демо-граф для {file_tree['path']}")
+            return self._create_demo_tree_graph(file_tree)
+        
+        # Применяем иерархическую структуру к узлам (строгую древовидную)
+        self._apply_tree_layout(nodes, edges)
+        
+        # Добавляем информацию о структуре графа для фронтенда
+        print(f"Создан граф дерева файлов с {len(nodes)} узлами и {len(edges)} связями")
+        return {
+            'nodes': nodes,
+            'edges': edges,
+            'layout': 'tree',  # Явно указываем тип макета
+            'direction': 'vertical',  # Направление дерева
+            'forceTree': True,  # Флаг для принудительного древовидного отображения
+            'metadata': {
+                'isTreeLayout': True,
+                'treeMode': 'strict'
+            }
+        }
+    
+    def _add_file_tree_nodes_for_tree(self, node, nodes_list, parent_id, edges_list):
+        """
+        Рекурсивно добавляет узлы из дерева файлов в граф с улучшенным форматированием для отображения дерева
+        """
+        # Определяем тип иконки в зависимости от типа и расширения файла
+        icon_type = self._get_node_icon_type(node)
+        
+        # Определяем цвет узла в зависимости от типа файла
+        node_color = self._get_node_color(node)
+        
+        # Создаем узел с улучшенными стилями для отображения дерева
+        node_data = {
+            'id': node['id'],
+            'label': node['name'],
+            'type': node['type'],
+            'path': node.get('path', ''),
+            'icon': icon_type,
+            'style': {
+                'fill': node_color,
+                'strokeWidth': 1,
+                'stroke': '#DDD',
+                'radius': 4,
+                'shadow': True,
+                'shadowColor': 'rgba(0,0,0,0.2)',
+                'shadowBlur': 5,
+                'shadowOffsetX': 2,
+                'shadowOffsetY': 2
+            }
+        }
+        
+        nodes_list.append(node_data)
+        
+        # Если есть родительский узел, создаем связь с особым форматированием для дерева
+        if parent_id:
+            edge = {
+                'source': parent_id,
+                'target': node['id'],
+                'isTreeEdge': True,
+                'treeRelation': 'parent-child',
+                'style': {
+                    'stroke': '#AAA',
+                    'strokeWidth': 1.5,
+                    'endArrow': False,
+                    'startArrow': False,
+                    'lineType': 'step-vertical',
+                    'lineDash': [0],
+                    'lineAppendWidth': 10,  # Более широкая область для взаимодействия
+                    'strokeOpacity': 0.8
+                }
+            }
+            edges_list.append(edge)
+        
+        # Если это директория, рекурсивно обрабатываем её содержимое
+        if node['type'] == 'directory' and 'children' in node:
+            # Сортируем: сначала директории, потом файлы, внутри каждой группы по алфавиту
+            sorted_children = sorted(node['children'],
+                                    key=lambda x: (x['type'] != 'directory', x['name'].lower()))
+            
+            for child in sorted_children:
+                self._add_file_tree_nodes_for_tree(child, nodes_list, node['id'], edges_list)
+    
+    def _get_node_color(self, node):
+        """
+        Возвращает цвет для узла на основе его типа и имени файла
+        """
+        if node['type'] == 'directory':
+            return '#91D5FF'  # Синий для директорий
+        
+        # Определяем цвет по расширению файла
+        if 'name' in node:
+            name = node['name'].lower()
+            
+            # Цвета для разных типов файлов
+            if name.endswith('.py'):
+                return '#87CEFA'  # Светло-голубой для Python
+            elif name.endswith(('.js', '.jsx')):
+                return '#FFD700'  # Золотой для JavaScript
+            elif name.endswith(('.ts', '.tsx')):
+                return '#007ACC'  # Синий TypeScript
+            elif name.endswith(('.html', '.htm')):
+                return '#E44D26'  # Оранжевый для HTML
+            elif name.endswith(('.css', '.scss', '.sass')):
+                return '#264DE4'  # Синий для CSS
+            elif name.endswith('.json'):
+                return '#BBBBBB'  # Серый для JSON
+            elif name.endswith(('.md', '.markdown')):
+                return '#FFFFFF'  # Белый для Markdown
+            elif name.endswith(('.jpg', '.jpeg', '.png', '.gif', '.svg')):
+                return '#FF69B4'  # Розовый для изображений
+            elif name.endswith(('.gitignore', '.dockerignore', '.env')):
+                return '#808080'  # Темно-серый для конфигураций
+            elif name.endswith(('.xml', '.yaml', '.yml')):
+                return '#A1C659'  # Зеленый для данных/конфигураций
+        
+        # По умолчанию светло-зеленый
+        return '#B7EB8F'
+    
+    def _get_node_icon_type(self, node):
+        """
+        Определяет тип иконки для узла в зависимости от типа и расширения файла
+        """
+        if node['type'] == 'directory':
+            return 'folder'
+            
+        # Если это файл, определяем тип по расширению
+        if 'name' in node:
+            name = node['name'].lower()
+            
+            # Определяем тип файла по расширению
+            if name.endswith('.py'):
+                return 'python'
+            elif name.endswith(('.js', '.jsx')):
+                return 'javascript'
+            elif name.endswith(('.ts', '.tsx')):
+                return 'typescript'
+            elif name.endswith(('.html', '.htm')):
+                return 'html'
+            elif name.endswith(('.css', '.scss', '.sass')):
+                return 'css'
+            elif name.endswith('.json'):
+                return 'json'
+            elif name.endswith(('.md', '.markdown')):
+                return 'markdown'
+            elif name.endswith(('.jpg', '.jpeg', '.png', '.gif', '.svg')):
+                return 'image'
+            elif name.endswith('.txt'):
+                return 'text'
+            elif name.endswith(('.gitignore', '.dockerignore')):
+                return 'config'
+            elif name.endswith(('.xml', '.yaml', '.yml')):
+                return 'data'
+            elif name.startswith('package') and name.endswith('.json'):
+                return 'package'
+            elif name == 'readme.md' or name == 'readme.txt':
+                return 'readme'
+        
+        # По умолчанию
+        return 'file'
+    
+    def _apply_tree_layout(self, nodes, edges):
+        """
+        Применяет строгую древовидную структуру к узлам графа
+        """
+        if not nodes:
+            return
+            
+        # Строим структуру родитель-потомок
+        node_map = {node['id']: node for node in nodes}
+        children_map = {}
+        
+        for edge in edges:
+            parent_id = edge['source']
+            child_id = edge['target']
+            
+            if parent_id not in children_map:
+                children_map[parent_id] = []
+            children_map[parent_id].append(child_id)
+            
+            # Добавляем атрибут для явного указания древовидной связи
+            edge['isTreeEdge'] = True
+            edge['treeRelation'] = 'parent-child'
+            edge['style']['lineType'] = 'step-vertical'  # Ортогональные линии
+        
+        # Находим корневые узлы (не имеющие входящих рёбер)
+        child_nodes = set()
+        for edge in edges:
+            child_nodes.add(edge['target'])
+            
+        root_nodes = [node['id'] for node in nodes if node['id'] not in child_nodes]
+        
+        # Если корневых узлов нет, берем первый узел
+        if not root_nodes and nodes:
+            root_nodes = [nodes[0]['id']]
+            
+        # Отмечаем корневые узлы
+        for root_id in root_nodes:
+            if root_id in node_map:
+                node_map[root_id]['isRoot'] = True
+        
+        # Устанавливаем начальные координаты с более выраженными расстояниями
+        x_spacing = 350  # Значительно увеличено для лучшей читаемости
+        y_spacing = 200  # Значительно увеличено для лучшей читаемости
+        
+        # Сначала определяем глубину каждого узла в дереве
+        depth_map = {}
+        for root_id in root_nodes:
+            self._assign_depth(root_id, 0, depth_map, children_map)
+        
+        # Добавляем информацию о глубине к каждому узлу
+        for node_id, depth in depth_map.items():
+            if node_id in node_map:
+                node_map[node_id]['depth'] = depth
+                node_map[node_id]['treeLevel'] = depth
+        
+        # Вычисляем ширину каждого поддерева
+        width_map = {}
+        for root_id in root_nodes:
+            self._calculate_subtree_width(root_id, node_map, children_map, width_map, x_spacing)
+        
+        # Устанавливаем корневые узлы
+        total_root_width = sum([width_map.get(root_id, x_spacing) for root_id in root_nodes])
+        start_x = -total_root_width / 2
+        
+        for root_id in root_nodes:
+            root_width = width_map.get(root_id, x_spacing)
+            root_x = start_x + root_width / 2
+            
+            # Позиционируем дерево, начиная от корня
+            self._position_subtree(root_id, root_x, 0, node_map, children_map,
+                                  width_map, depth_map, y_spacing)
+            
+            start_x += root_width
+    
+    def _assign_depth(self, node_id, depth, depth_map, children_map):
+        """
+        Присваивает каждому узлу его глубину в дереве
+        """
+        depth_map[node_id] = depth
+        
+        if node_id in children_map:
+            for child_id in children_map[node_id]:
+                self._assign_depth(child_id, depth + 1, depth_map, children_map)
+    
+    def _calculate_subtree_width(self, node_id, node_map, children_map, width_map, x_spacing):
+        """
+        Вычисляет ширину каждого поддерева
+        """
+        if node_id not in children_map or not children_map[node_id]:
+            # Лист дерева имеет базовую ширину
+            width_map[node_id] = x_spacing
+            return x_spacing
+        
+        # Вычисляем ширину для всех детей
+        total_width = 0
+        for child_id in children_map[node_id]:
+            child_width = self._calculate_subtree_width(child_id, node_map, children_map,
+                                                      width_map, x_spacing)
+            total_width += child_width
+        
+        # Ширина текущего узла равна максимуму из x_spacing и суммарной ширины детей
+        width_map[node_id] = max(x_spacing, total_width)
+        return width_map[node_id]
+    
+    def _position_subtree(self, node_id, x, level, node_map, children_map, width_map, depth_map, y_spacing):
+        """
+        Позиционирует узел и его поддерево
+        """
+        if node_id not in node_map:
+            return
+            
+        # Устанавливаем позицию текущего узла
+        node = node_map[node_id]
+        node['x'] = x
+        node['y'] = level * y_spacing
+        
+        # Добавляем дополнительные атрибуты для дерева
+        node['treePosition'] = {
+            'x': x,
+            'y': level * y_spacing
+        }
+        
+        # Явно указываем уровень в дереве
+        node['treeLevel'] = level
+        
+        # Если у узла есть дети, позиционируем их
+        if node_id in children_map and children_map[node_id]:
+            children = children_map[node_id]
+            
+            # Вычисляем суммарную ширину всех детей
+            total_width = sum([width_map.get(child_id, 0) for child_id in children])
+            
+            # Начальная позиция для первого ребенка
+            start_x = x - total_width / 2
+            
+            # Сортируем детей для более предсказуемого размещения
+            sorted_children = sorted(children, key=lambda child_id:
+                                    node_map[child_id]['label'] if 'label' in node_map[child_id] else '')
+            
+            # Позиционируем каждого ребенка
+            for child_id in sorted_children:
+                child_width = width_map.get(child_id, 0)
+                child_x = start_x + child_width / 2
+                
+                # Добавляем связь родитель-ребенок явно
+                node_map[child_id]['parentId'] = node_id
+                
+                # Рекурсивно позиционируем поддерево ребенка
+                self._position_subtree(child_id, child_x, level + 1, node_map,
+                                     children_map, width_map, depth_map, y_spacing)
+                
+                # Переходим к следующему ребенку
+                start_x += child_width
+    
+    def _create_demo_tree_graph(self, file_tree):
+        """
+        Создает демонстрационный граф дерева файлов
+        """
+        print("Создание демо-графа дерева файлов...")
+        nodes = []
+        edges = []
+        
+        # Добавляем корневой узел
+        root_id = 'root'
+        root_node = {
+            'id': root_id,
+            'label': f"Project Root",
+            'type': 'directory',
+            'icon': 'folder',
+            'style': {
+                'fill': '#91D5FF',  # Синий для директорий
+                'strokeWidth': 1,
+                'stroke': '#DDD',
+                'radius': 4,
+                'shadow': True,
+                'shadowColor': 'rgba(0,0,0,0.2)',
+                'shadowBlur': 5,
+                'shadowOffsetX': 2,
+                'shadowOffsetY': 2
+            }
+        }
+        nodes.append(root_node)
+        
+        # Добавляем несколько демо-директорий и файлов
+        folders = ['src', 'docs', 'tests', 'config']
+        
+        # Создаем директории
+        for i, folder_name in enumerate(folders):
+            folder_id = f"folder-{i}"
+            folder_node = {
+                'id': folder_id,
+                'label': folder_name,
+                'type': 'directory',
+                'icon': 'folder',
+                'style': {
+                    'fill': '#91D5FF',  # Синий для директорий
+                    'strokeWidth': 1,
+                    'stroke': '#DDD',
+                    'radius': 4,
+                    'shadow': True,
+                    'shadowColor': 'rgba(0,0,0,0.2)',
+                    'shadowBlur': 5,
+                    'shadowOffsetX': 2,
+                    'shadowOffsetY': 2
+                }
+            }
+            nodes.append(folder_node)
+            
+            # Связь с корнем
+            edges.append({
+                'source': root_id,
+                'target': folder_id,
+                'isTreeEdge': True,
+                'treeRelation': 'parent-child',
+                'style': {
+                    'stroke': '#AAA',
+                    'strokeWidth': 1.5,
+                    'endArrow': False,
+                    'startArrow': False,
+                    'lineType': 'step-vertical',
+                    'lineDash': [0],
+                    'lineAppendWidth': 10,
+                    'strokeOpacity': 0.8
+                }
+            })
+            
+            # Добавляем файлы в каждую директорию
+            files = []
+            if folder_name == 'src':
+                files = ['main.py', 'utils.py', 'models.py']
+            elif folder_name == 'docs':
+                files = ['README.md', 'api.md']
+            elif folder_name == 'tests':
+                files = ['test_main.py', 'test_utils.py']
+            elif folder_name == 'config':
+                files = ['settings.json', 'config.yml']
+            
+            for j, file_name in enumerate(files):
+                file_id = f"{folder_id}-file-{j}"
+                
+                # Создаем фиктивный узел для передачи в методы определения иконки и цвета
+                temp_node = {
+                    'name': file_name,
+                    'type': 'file'
+                }
+                
+                file_node = {
+                    'id': file_id,
+                    'label': file_name,
+                    'type': 'file',
+                    'icon': self._get_node_icon_type(temp_node),
+                    'style': {
+                        'fill': self._get_node_color(temp_node),
+                        'strokeWidth': 1,
+                        'stroke': '#DDD',
+                        'radius': 4,
+                        'shadow': True,
+                        'shadowColor': 'rgba(0,0,0,0.2)',
+                        'shadowBlur': 5,
+                        'shadowOffsetX': 2,
+                        'shadowOffsetY': 2
+                    }
+                }
+                nodes.append(file_node)
+                
+                # Связь с директорией
+                edges.append({
+                    'source': folder_id,
+                    'target': file_id,
+                    'isTreeEdge': True,
+                    'treeRelation': 'parent-child',
+                    'style': {
+                        'stroke': '#AAA',
+                        'strokeWidth': 1.5,
+                        'endArrow': False,
+                        'startArrow': False,
+                        'lineType': 'step-vertical',
+                        'lineDash': [0],
+                        'lineAppendWidth': 10,
+                        'strokeOpacity': 0.8
+                    }
+                })
+        
+        # Применяем древовидную структуру к демо-графу
+        self._apply_tree_layout(nodes, edges)
+        
+        print(f"Создан демо-граф дерева файлов с {len(nodes)} узлами и {len(edges)} связями")
+        return {
+            'nodes': nodes,
+            'edges': edges
+        }
     
     def _apply_hierarchical_layout(self, nodes, edges, dependency_based=False):
         """
