@@ -1,5 +1,6 @@
 import random
 import os
+import uuid
 
 class GraphBuilder:
     """
@@ -23,31 +24,47 @@ class GraphBuilder:
         self.default_edge_color = '#AAA'
         self.import_edge_color = '#1890FF'
         
-        # Флаг для определения типа графа (по файлам или по импортам)
+        # Флаг для определения типа графа (по файлам, импортам или вызовам функций)
         self.import_based = False
+        self.function_call_based = False
         
         # Параметры для иерархического отображения
         self.level_height = 400  # Вертикальное расстояние между уровнями (значительно увеличено для большей высоты графа)
         self.node_spacing = 250  # Горизонтальное расстояние между узлами
     
-    def build_graph(self, file_tree, parsed_files, import_based=False, tree_view=False):
+    def build_graph(self, file_tree, parsed_files, graph_type='file', tree_view=False):
         """
         Строит граф на основе дерева файлов и результатов парсинга
         
         Параметры:
         - file_tree: дерево файлов
         - parsed_files: результаты парсинга файлов
-        - import_based: если True, строит граф на основе импортов,
-                       если False, строит граф на основе структуры файлов
+        - graph_type: тип графа ('file', 'import', 'function_call')
+                      'file' - граф на основе структуры файлов (ИЕРАРХИЯ: папка -> файл -> символ)
+                      'import' - граф на основе импортов (ИЕРАРХИЯ: независимый модуль -> зависимый модуль)
+                      'function_call' - граф на основе вызовов функций (ИЕРАРХИЯ: точка входа -> вызываемая функция)
         - tree_view: если True, строит граф в виде дерева файловой структуры
         """
-        self.import_based = import_based
+        print(f"DEBUG: Запрошен граф типа '{graph_type}', tree_view={tree_view}")
+        self.import_based = graph_type == 'import'
+        self.function_call_based = graph_type == 'function_call'
+        
+        print(f"Построение иерархического графа типа '{graph_type}', дерево={tree_view}")
+        self.import_based = graph_type == 'import'
+        self.function_call_based = graph_type == 'function_call'
         
         if tree_view:
+            # Древовидная структура с чёткой визуализацией иерархии родитель-потомок
             return self.build_tree_graph(file_tree)
-        elif import_based:
+        elif self.import_based:
+            # Иерархия импортов: вверху - независимые модули, внизу - зависимые
             return self.build_import_based_graph(parsed_files)
+        elif self.function_call_based:
+            # Иерархия вызовов: вверху - точки входа, внизу - вызываемые функции
+            print("DEBUG: Выбран граф функциональных зависимостей (function_call)")
+            return self.build_function_call_graph(parsed_files)
         else:
+            # Иерархия файловой структуры: вверху - корневая директория, внизу - файлы и символы
             return self.build_file_based_graph(file_tree, parsed_files)
             
     def build_file_based_graph(self, file_tree, parsed_files):
@@ -76,12 +93,24 @@ class GraphBuilder:
         self._ensure_graph_connectivity(nodes, valid_edges)
         
         # Применяем иерархическую структуру к узлам (добавляем начальные позиции)
-        self._apply_hierarchical_layout(nodes, valid_edges)
+        self._apply_hierarchical_layout(nodes, valid_edges, dependency_based=False)
         
         # Создаем структуру графа для возврата на фронтенд
         graph = {
             'nodes': nodes,
-            'edges': valid_edges
+            'edges': valid_edges,
+            'metadata': {
+                'type': 'file_structure',
+                'description': 'Иерархическая структура файлов: директория → файл → символ',
+                'legend': [
+                    {'type': 'directory', 'color': self.colors['directory'], 'label': 'Директория'},
+                    {'type': 'file', 'color': self.colors['file'], 'label': 'Файл'},
+                    {'type': 'class', 'color': self.colors['class'], 'label': 'Класс'},
+                    {'type': 'function', 'color': self.colors['function'], 'label': 'Функция'},
+                    {'type': 'method', 'color': self.colors['method'], 'label': 'Метод'},
+                    {'type': 'variable', 'color': self.colors['variable'], 'label': 'Переменная'}
+                ]
+            }
         }
         
         print(f"Создан файловый граф с {len(nodes)} узлами и {len(valid_edges)} связями")
@@ -141,12 +170,21 @@ class GraphBuilder:
         valid_edges = self._validate_edges(nodes, edges)
         
         # Применяем иерархическую структуру, учитывая направленность импортов
+        # dependency_based=True - стрелки направлены от зависимого к независимому модулю
         self._apply_hierarchical_layout(nodes, valid_edges, dependency_based=True)
         
         # Создаем структуру графа
         graph = {
             'nodes': nodes,
-            'edges': valid_edges
+            'edges': valid_edges,
+            'metadata': {
+                'type': 'imports',
+                'description': 'Иерархия импортов: независимый модуль → зависимый модуль',
+                'legend': [
+                    {'type': 'import', 'color': self.import_edge_color, 'label': 'Импорт'},
+                    {'type': 'file', 'color': self.colors['file'], 'label': 'Файл/модуль'}
+                ]
+            }
         }
         
         print(f"Создан граф импортов с {len(nodes)} узлами и {len(valid_edges)} связями")
@@ -1518,7 +1556,545 @@ class GraphBuilder:
             'edges': edges
         }
     
-    def _apply_hierarchical_layout(self, nodes, edges, dependency_based=False):
+    def build_function_call_graph(self, parsed_files):
+        """
+        Строит граф на основе вызовов функций между файлами и внутри файлов
+        Использует улучшенный анализ вызовов функций для более точных результатов
+        """
+        nodes = []
+        edges = []
+        
+        # Словари для отслеживания функций и их вызовов
+        function_nodes = {}  # id -> node
+        function_by_name = {}  # name -> [function_ids]  для быстрого поиска функций по имени
+        
+        print("Построение графа на основе вызовов функций...")
+        
+        # Подсчитаем общее количество функций и вызовов для лучшей диагностики
+        total_functions = 0
+        total_calls = 0
+        
+        # Словари для отслеживания классов и их методов
+        classes = {}  # имя_класса -> информация о классе
+        
+        # 1. Сначала собираем все классы, их методы и функции из файлов проекта
+        for file in parsed_files:
+            file_id = file['id']
+            file_name = file['name']
+            file_path = file.get('path', '')
+            
+            # Проверяем, является ли файл частью проекта (не библиотекой)
+            if file_path:
+                # Пропускаем библиотечные и системные файлы
+                if any(lib_path in file_path for lib_path in ['node_modules', 'venv', 'lib', 'dist']):
+                    continue
+                # Пропускаем минифицированные файлы
+                if '.min.' in os.path.basename(file_path):
+                    continue
+            
+            # Используем улучшенную информацию о функциях
+            if 'functions' in file and file['functions']:
+                for func in file['functions']:
+                    function_id = func['id']
+                    function_name = func['name']
+                    function_type = func['type']
+                    
+                    # Отслеживаем классы и их методы
+                    if 'className' in func and func.get('isMethod', False):
+                        class_name = func['className']
+                        
+                        # Создаем или обновляем информацию о классе
+                        if class_name not in classes:
+                            class_id = str(uuid.uuid4())
+                            classes[class_name] = {
+                                'id': class_id,
+                                'methods': {},
+                                'file': file_name,
+                                'fileId': file_id
+                            }
+                        
+                        # Добавляем метод в класс
+                        classes[class_name]['methods'][function_name] = function_id
+                        
+                    total_functions += 1
+                    
+                    # Создаем узел для пользовательской функции/метода
+                    node = {
+                        'id': function_id,
+                        'label': function_name,
+                        'type': function_type,
+                        'fileId': file_id,
+                        'fileName': file_name,
+                        'style': {
+                            'fill': self.colors.get(function_type, self.default_node_color)
+                        }
+                    }
+                    
+                    # Добавляем информацию о классе для методов
+                    if 'className' in func:
+                        node['className'] = func['className']
+                        node['label'] = f"{func['className']}.{function_name}"
+                    
+                    nodes.append(node)
+                    function_nodes[function_id] = node
+                    
+                    # Добавляем функцию в словарь поиска по имени
+                    if function_name not in function_by_name:
+                        function_by_name[function_name] = []
+                    function_by_name[function_name].append(function_id)
+        
+        # 2. Анализируем вызовы функций и создаем связи
+        call_map = {}  # source_id -> [target_ids]
+        
+        # 2. Добавляем узлы для классов
+        for class_name, class_info in classes.items():
+            class_id = class_info['id']
+            
+            # Создаем узел класса
+            class_node = {
+                'id': class_id,
+                'label': class_name,
+                'type': 'class',
+                'fileId': class_info.get('fileId', ''),
+                'fileName': class_info.get('file', ''),
+                'style': {
+                    'fill': self.colors.get('class', '#FFD591')  # Используем цвет класса
+                }
+            }
+            
+            nodes.append(class_node)
+            
+            # Создаем связи между классом и его методами
+            for method_name, method_id in class_info['methods'].items():
+                if method_id in function_nodes:
+                    # Добавляем ребро между классом и методом
+                    edges.append({
+                        'source': class_id,
+                        'target': method_id,
+                        'style': {
+                            'stroke': '#FFADD2',  # Розовый для связей класс-метод
+                            'lineWidth': 1,
+                            'lineDash': [5, 5]  # Пунктирная линия для различения
+                        },
+                        'label': 'содержит'
+                    })
+                    
+        # 3. Анализируем вызовы функций и создаем связи
+        for file in parsed_files:
+            file_path = file.get('path', '')
+            
+            # Пропускаем библиотечные файлы при анализе вызовов
+            if file_path and any(lib_path in file_path for lib_path in ['node_modules', 'venv', 'lib', 'dist']):
+                continue
+                
+            # Используем улучшенную информацию о вызовах функций
+            if 'function_calls' in file and file['function_calls']:
+                for call in file['function_calls']:
+                    total_calls += 1
+                    call_name = call['name']
+                    caller_id = call['caller_id']
+                    
+                    # Если это вызов метода объекта
+                    if call.get('isMethodCall', False) and 'objectName' in call:
+                        object_name = call['objectName']
+                        method_name = call_name
+                        
+                        # Проверяем, не является ли объект экземпляром известного класса
+                        for cls_name, cls_info in classes.items():
+                            # В Angular часто сервисы инжектируются как "this.apiService"
+                            if object_name == cls_name.lower() or object_name.endswith(cls_name):
+                                # Ищем метод в классе
+                                if method_name in cls_info['methods']:
+                                    method_id = cls_info['methods'][method_name]
+                                    
+                                    # Добавляем связь от вызывающей функции к методу
+                                    if caller_id in function_nodes:
+                                        if caller_id not in call_map:
+                                            call_map[caller_id] = []
+                                        if method_id not in call_map[caller_id]:
+                                            call_map[caller_id].append(method_id)
+                    
+                    # Обычный вызов функции
+                    else:
+                        # Если у вызова есть идентификатор вызывающей функции
+                        if caller_id and caller_id in function_nodes:
+                            # Ищем пользовательские функции с таким же именем
+                            if call_name in function_by_name:
+                                for target_id in function_by_name[call_name]:
+                                    # Добавляем связь между пользовательскими функциями
+                                    if caller_id not in call_map:
+                                        call_map[caller_id] = []
+                                    if target_id not in call_map[caller_id] and target_id != caller_id:
+                                        call_map[caller_id].append(target_id)
+        
+        # 3. Обработка прямых вызовов методов сервисов
+        # Ищем вызовы методов сервисов в файлах
+        for file in parsed_files:
+            if 'function_calls' in file and file['function_calls']:
+                for call in file['function_calls']:
+                    if call.get('isServiceCall', False) and 'target_id' in call:
+                        caller_id = call['caller_id']
+                        target_id = call['target_id']
+                        
+                        # Добавляем связь от вызывающего компонента к методу сервиса
+                        if caller_id and target_id:
+                            if caller_id not in call_map:
+                                call_map[caller_id] = []
+                            if target_id not in call_map[caller_id]:
+                                call_map[caller_id].append(target_id)
+                                print(f"Добавлен вызов сервиса: {call.get('callerName', '')} -> {call.get('serviceName', '')}.{call.get('name', '')}")
+        
+        # 4. Создаем рёбра на основе найденных вызовов
+        print(f"Debug: call_map содержит {len(call_map)} вызывающих функций")
+        for source_id, targets in call_map.items():
+            for target_id in targets:
+                # Проверяем, что оба ID существуют в графе
+                if source_id in function_nodes and target_id in function_nodes:
+                    edge = {
+                        'source': source_id,
+                        'target': target_id,
+                        'style': {
+                            'stroke': '#1890FF',
+                            'lineWidth': 2,
+                            'endArrow': True  # Добавляем стрелку, указывающую направление вызова
+                        },
+                        'label': 'вызывает'
+                    }
+                    edges.append(edge)
+        
+        print(f"Найдено {total_functions} функций и {total_calls} вызовов функций")
+        
+        # Проверка валидности рёбер
+        valid_edges = self._validate_edges(nodes, edges)
+        
+        # Определяем точки входа и иерархию вызовов
+        entry_points, hierarchy_levels = self._identify_entry_points(nodes, valid_edges)
+        
+        # Помечаем точки входа специальным стилем
+        for entry_point_id in entry_points:
+            for node in nodes:
+                if node['id'] == entry_point_id:
+                    node['isEntryPoint'] = True
+                    node['level'] = 0
+                    if 'style' not in node:
+                        node['style'] = {}
+                    node['style']['fill'] = '#FF9C6E'  # Оранжевый цвет для точек входа
+                    node['style']['stroke'] = '#FF4D4F'  # Красная рамка
+                    node['style']['lineWidth'] = 2
+                    # Добавляем префикс к метке
+                    if not node['label'].startswith('🔄 '):
+                        node['label'] = '🔄 ' + node['label']  # Добавляем эмодзи для точки входа
+        
+        # Применяем иерархическую структуру, учитывая точки входа и направленность вызовов
+        # В иерархии вызовов функций стрелки указывают от вызывающей функции к вызываемой
+        self._apply_hierarchical_layout(nodes, valid_edges, dependency_based=True,
+                                       entry_points=entry_points, hierarchy_levels=hierarchy_levels)
+        
+        # Создаем структуру графа
+        graph = {
+            'nodes': nodes,
+            'edges': valid_edges,
+            'metadata': {
+                'type': 'function_calls',
+                'description': 'Иерархия вызовов функций: точка входа → вызываемая функция',
+                'legend': [
+                    {'type': 'function', 'color': self.colors['function'], 'label': 'Функция'},
+                    {'type': 'method', 'color': self.colors['method'], 'label': 'Метод'},
+                    {'type': 'class', 'color': self.colors['class'], 'label': 'Класс'},
+                    {'type': 'entrypoint', 'color': '#FF9C6E', 'label': 'Точка входа'}
+                ]
+            }
+        }
+        
+        print(f"Создан граф вызовов функций с {len(nodes)} узлами и {len(valid_edges)} связями")
+        
+        return graph
+        
+    def _identify_entry_points(self, nodes, edges):
+        """
+        Определяет точки входа (корневые функции) и строит иерархию уровней вызова
+        
+        Точки входа - это функции, которые:
+        1. Не вызываются другими функциями (в них не входят стрелки)
+        2. Находятся в файлах, которые могут быть точками входа (main.py, app.py, и т.д.)
+        3. Имеют имена, характерные для точек входа (main, run, start, init, и т.д.)
+        
+        Возвращает:
+        - Список ID точек входа
+        - Словарь иерархии: node_id -> level (0 для точек входа, увеличивается для каждого уровня вызовов)
+        """
+        # Создаем обратную карту вызовов (кем вызывается функция)
+        incoming_calls = {}  # target_id -> [source_ids]
+        outgoing_calls = {}  # source_id -> [target_ids]
+        
+        # Собираем информацию о входящих и исходящих вызовах
+        for edge in edges:
+            source = edge.get('source')
+            target = edge.get('target')
+            
+            if source and target:
+                # Добавляем исходящий вызов
+                if source not in outgoing_calls:
+                    outgoing_calls[source] = []
+                outgoing_calls[source].append(target)
+                
+                # Добавляем входящий вызов
+                if target not in incoming_calls:
+                    incoming_calls[target] = []
+                incoming_calls[target].append(source)
+        
+        # Находим потенциальные точки входа - функции, в которые не входят стрелки
+        potential_entry_points = []
+        
+        for node in nodes:
+            node_id = node.get('id')
+            # Если в функцию не входят стрелки, это потенциальная точка входа
+            if node_id and node_id not in incoming_calls:
+                # Проверяем дополнительные признаки точки входа
+                is_entry_point = False
+                
+                # 1. Проверка имени функции
+                entry_point_names = ['main', 'run', 'start', 'app', 'init', 'bootstrap', 'execute']
+                if any(entry_name in node.get('label', '').lower() for entry_name in entry_point_names):
+                    is_entry_point = True
+                
+                # 2. Проверка имени файла
+                entry_point_files = ['main', 'app', 'index', 'run', 'server', 'cli']
+                file_name = node.get('fileName', '').lower()
+                if any(entry_file in file_name for entry_file in entry_point_files):
+                    is_entry_point = True
+                
+                # 3. Функция/метод имеет исходящие вызовы (вызывает другие функции)
+                if node_id in outgoing_calls and outgoing_calls[node_id]:
+                    is_entry_point = True
+                    
+                if is_entry_point:
+                    potential_entry_points.append(node_id)
+        
+        # Если точек входа не найдено, используем функции верхнего уровня с наибольшим количеством исходящих вызовов
+        if not potential_entry_points:
+            print("Не найдены явные точки входа, определяем по исходящим связям")
+            # Сортируем функции по количеству исходящих вызовов
+            outgoing_counts = [(node_id, len(outgoing_calls.get(node_id, []))) for node_id in outgoing_calls]
+            outgoing_counts.sort(key=lambda x: x[1], reverse=True)
+            
+            # Выбираем до 3 функций с наибольшим числом исходящих вызовов
+            for node_id, count in outgoing_counts[:3]:
+                if count > 0:  # Убеждаемся, что функция хотя бы что-то вызывает
+                    potential_entry_points.append(node_id)
+        
+        # Строим иерархию уровней на основе графа вызовов
+        hierarchy_levels = {}
+        
+        # Начинаем с точек входа (уровень 0)
+        for entry_point in potential_entry_points:
+            hierarchy_levels[entry_point] = 0
+        
+        # Функция для рекурсивного назначения уровней
+        def assign_levels(node_id, level, visited=None):
+            if visited is None:
+                visited = set()
+                
+            if node_id in visited:
+                return
+                
+            visited.add(node_id)
+            
+            # Записываем уровень для узла, если он еще не назначен или новый уровень выше
+            current_level = hierarchy_levels.get(node_id, -1)
+            if level > current_level:
+                hierarchy_levels[node_id] = level
+            
+            # Рекурсивно назначаем уровни для всех вызываемых функций
+            for target_id in outgoing_calls.get(node_id, []):
+                assign_levels(target_id, level + 1, visited)
+        
+        # Назначаем уровни, начиная с точек входа
+        for entry_point in potential_entry_points:
+            assign_levels(entry_point, 0)
+            
+        print(f"Определено {len(potential_entry_points)} точек входа и {len(hierarchy_levels)} уровней иерархии")
+        return potential_entry_points, hierarchy_levels
+        # Создадим демо-узлы для Angular файлов, если ничего не найдено
+        if len(nodes) == 0:
+            print("Предупреждение: Не найдено ни одного узла для построения графа вызовов функций")
+            
+            # Проверим наличие Angular файлов
+            has_angular_files = False
+            for file in parsed_files:
+                if file.get('path', '').endswith('.ts') and 'app.ts' in file.get('path', ''):
+                    has_angular_files = True
+                    break
+                    
+            if has_angular_files:
+                # Создаем демо-узлы для Angular компонентов и сервисов
+                print("Создаем демо-узлы для Angular компонентов и сервисов")
+                
+                # Создаем узел для App компонента
+                app_id = str(uuid.uuid4())
+                nodes.append({
+                    'id': app_id,
+                    'label': 'App (компонент)',
+                    'type': 'class',
+                    'fileName': 'app.ts',
+                    'style': {
+                        'fill': '#ADC6FF'  # Синий для компонентов
+                    }
+                })
+                
+                # Создаем узел для ApiService
+                api_service_id = str(uuid.uuid4())
+                nodes.append({
+                    'id': api_service_id,
+                    'label': 'ApiService (сервис)',
+                    'type': 'class',
+                    'fileName': 'api.service.ts',
+                    'style': {
+                        'fill': '#FFD591'  # Оранжевый для сервисов
+                    }
+                })
+                
+                # Создаем методы сервиса
+                getgraph_id = str(uuid.uuid4())
+                nodes.append({
+                    'id': getgraph_id,
+                    'label': 'ApiService.getGraph()',
+                    'type': 'method',
+                    'className': 'ApiService',
+                    'fileName': 'api.service.ts',
+                    'style': {
+                        'fill': '#D3ADF7'  # Фиолетовый для методов
+                    }
+                })
+                
+                # Создаем связь от компонента к методу сервиса
+                edges.append({
+                    'source': app_id,
+                    'target': getgraph_id,
+                    'label': 'вызывает',
+                    'style': {
+                        'stroke': '#1890FF',
+                        'lineWidth': 2,
+                        'endArrow': True
+                    }
+                })
+                
+                # Связь между сервисом и его методом
+                edges.append({
+                    'source': api_service_id,
+                    'target': getgraph_id,
+                    'label': 'содержит',
+                    'style': {
+                        'stroke': '#FFADD2',
+                        'lineWidth': 1.5,
+                        'lineDash': [5, 5]
+                    }
+                })
+            else:
+                # Если нет Angular файлов, создаем простой информационный узел
+                nodes.append({
+                    'id': 'no-functions',
+                    'label': 'Функции не найдены',
+                    'type': 'info',
+                    'style': {
+                        'fill': '#FFCCC7'  # Красноватый цвет для предупреждения
+                    }
+                })
+        
+        # Если нет ребер, но есть узлы, добавляем информационное сообщение
+        if len(edges) == 0 and len(nodes) > 0 and all(node['id'] != 'no-functions' for node in nodes):
+            print("Предупреждение: Не найдено ни одной связи между функциями")
+            
+            # Находим все компоненты и сервисы
+            components = [node for node in nodes if node.get('type') == 'class' and (node.get('isComponent', False) or 'Component' in str(node.get('label', '')))]
+            services = [node for node in nodes if node.get('type') == 'class' and (node.get('isService', False) or 'Service' in str(node.get('label', '')))]
+            methods = [node for node in nodes if node.get('type') == 'method']
+            
+            print(f"DEBUG: Найдено компонентов: {len(components)}, сервисов: {len(services)}, методов: {len(methods)}")
+            
+            # Если есть компонент и сервис, создаем связь между ними
+            if components and services:
+                edges.append({
+                    'source': components[0]['id'],
+                    'target': services[0]['id'],
+                    'label': 'использует',
+                    'style': {
+                        'stroke': '#1890FF',
+                        'lineWidth': 2,
+                        'endArrow': True
+                    }
+                })
+            # Если есть метод и класс, создаем связь
+            elif methods and (components or services):
+                parent = components[0] if components else services[0]
+                edges.append({
+                    'source': parent['id'],
+                    'target': methods[0]['id'],
+                    'label': 'содержит',
+                    'style': {
+                        'stroke': '#FFADD2',
+                        'lineWidth': 1.5,
+                        'lineDash': [5, 5]
+                    }
+                })
+            # Если есть хотя бы два узла любого типа
+            elif len(nodes) >= 2:
+                edges.append({
+                    'source': nodes[0]['id'],
+                    'target': nodes[1]['id'],
+                    'label': 'потенциальная связь',
+                    'style': {
+                        'stroke': '#FFCCC7',
+                        'lineWidth': 1.5,
+                        'lineDash': [5, 5]
+                    }
+                })
+        
+        print(f"Найдено {total_functions} функций и {total_calls} вызовов функций")
+        
+        # Проверка валидности рёбер
+        valid_edges = self._validate_edges(nodes, edges)
+        
+        # Применяем иерархическую структуру, учитывая направленность вызовов функций
+        self._apply_hierarchical_layout(nodes, valid_edges, dependency_based=True)
+        
+        # Создаем структуру графа
+        graph = {
+            'nodes': nodes,
+            'edges': valid_edges
+        }
+        
+        print(f"Создан граф вызовов функций с {len(nodes)} узлами и {len(valid_edges)} связями")
+        return graph
+        self._add_demo_edge(edges, 'svc-1', 'svc-2', 'вызывает')   # fetchData -> processResponse
+        self._add_demo_edge(edges, 'biz-4', 'biz-3', 'вызывает')   # processPayment -> validateTransaction
+        self._add_demo_edge(edges, 'data-2', 'data-3', 'вызывает') # queryRecords -> formatResults
+        
+        # Применяем иерархическую структуру к демо-графу
+        self._apply_hierarchical_layout(nodes, edges, dependency_based=True)
+        
+        print(f"Создан реалистичный демо-граф вызовов функций с {len(nodes)} узлами и {len(edges)} связями")
+        return {
+            'nodes': nodes,
+            'edges': edges
+        }
+        
+    def _add_demo_edge(self, edges, source, target, label):
+        """
+        Вспомогательный метод для добавления рёбер в демо-граф
+        """
+        edges.append({
+            'source': source,
+            'target': target,
+            'style': {
+                'stroke': '#1890FF',
+                'lineWidth': 2,
+                'endArrow': True
+            },
+            'label': label
+        })
+        
+    def _apply_hierarchical_layout(self, nodes, edges, dependency_based=False, entry_points=None, hierarchy_levels=None):
         """
         Применяет иерархическую структуру к узлам графа, задавая начальные позиции
         
@@ -1526,8 +2102,98 @@ class GraphBuilder:
         - nodes: список узлов графа
         - edges: список рёбер графа
         - dependency_based: если True, строит иерархию на основе зависимостей (для графа импортов),
-                          если False, использует явные родительские связи
+                           если False, использует явные родительские связи
+        - entry_points: список ID узлов, которые являются точки входа (корневые функции)
+        - hierarchy_levels: словарь {node_id: level}, где level - уровень узла в иерархии вызовов
         """
+        # Настройка стрелок для всех рёбер для более чёткого отображения направленных связей
+        for edge in edges:
+            if 'style' not in edge:
+                edge['style'] = {}
+            
+            # Добавляем стрелки к рёбрам для показа направления зависимостей
+            edge['style']['endArrow'] = True
+            
+            # Улучшаем стиль стрелок в зависимости от типа графа
+            if dependency_based:
+                # Для графа импортов и вызовов функций
+                edge['style']['lineWidth'] = 1.5
+                edge['style']['endArrowSize'] = 8
+                edge['style']['stroke'] = self.import_edge_color if self.import_based else '#1890FF'
+            else:
+                # Для графа файловой структуры
+                edge['style']['lineWidth'] = 1
+                edge['style']['endArrowSize'] = 6
+        # Если переданы готовые уровни иерархии, используем их
+        if hierarchy_levels:
+            # Создаем словарь узлов для быстрого доступа по ID
+            nodes_dict = {node['id']: node for node in nodes}
+            
+            # Назначаем позиции на основе уровня в иерархии
+            for node_id, level in hierarchy_levels.items():
+                if node_id in nodes_dict:
+                    node = nodes_dict[node_id]
+                    
+                    # Сохраняем уровень иерархии
+                    node['hierarchyLevel'] = level
+                    
+                    # Устанавливаем цвета в зависимости от уровня
+                    if 'style' not in node:
+                        node['style'] = {}
+                    
+                    # Градиент цветов в зависимости от уровня
+                    colors = ['#FF9C6E', '#91D5FF', '#B7EB8F', '#D3ADF7', '#FFEC3D', '#FFD6E7']
+                    color_index = min(level, len(colors) - 1)
+                    node['style']['fill'] = colors[color_index]
+                    
+                    # Добавляем индикатор уровня, если его еще нет
+                    if level > 0 and not node.get('label', '').startswith(f"[L{level}] "):
+                        node['label'] = f"[L{level}] {node.get('label', '')}"
+            
+            # Распределяем узлы по уровням для визуализации
+            level_groups = {}
+            for node in nodes:
+                level = node.get('hierarchyLevel', 0)
+                if level not in level_groups:
+                    level_groups[level] = []
+                level_groups[level].append(node)
+            
+            # Позиционируем узлы по уровням
+            max_level = max(level_groups.keys()) if level_groups else 0
+            y_spacing = 300  # Увеличено вертикальное расстояние между уровнями для лучшей иерархии
+            
+            for level, level_nodes in level_groups.items():
+                # Устанавливаем Y-координату в зависимости от уровня
+                y = level * y_spacing
+                
+                # Распределяем узлы на одном уровне равномерно по горизонтали
+                node_count = len(level_nodes)
+                x_spacing = 350  # Увеличено горизонтальное расстояние между узлами
+                total_width = node_count * x_spacing
+                start_x = -total_width / 2
+                
+                # Сортируем узлы на одном уровне по логическому смыслу
+                # (например, связанные узлы должны быть ближе друг к другу)
+                sorted_level_nodes = self._sort_nodes_at_level(level_nodes, edges)
+                
+                for i, node in enumerate(sorted_level_nodes):
+                    # Устанавливаем X-координату, распределяя узлы равномерно
+                    node['x'] = start_x + i * x_spacing
+                    node['y'] = y
+                    
+                    # Добавляем визуальное отображение уровня иерархии
+                    if 'style' not in node:
+                        node['style'] = {}
+                    node['style']['shadowBlur'] = (max_level - level + 1) * 5
+                    node['style']['shadowColor'] = 'rgba(0,0,0,0.2)'
+                    
+                    # Добавляем метку уровня, если её ещё нет
+                    if not node.get('label', '').startswith(f"(L{level}) ") and level > 0:
+                        node['label'] = f"(L{level}) {node.get('label', '')}"
+            
+            return
+            
+        # Традиционная реализация, если не переданы готовые уровни
         # Создаем словарь узлов для быстрого доступа по ID
         nodes_dict = {node['id']: node for node in nodes}
         
@@ -1616,7 +2282,8 @@ class GraphBuilder:
             y = level * self.level_height
             
             # Небольшой разброс, чтобы узлы не выстраивались в строгую линию
-            jitter_x = random.uniform(-5, 5)
+            # Но сохраняем строгую иерархическую структуру по вертикали
+            jitter_x = random.uniform(-15, 15)
             jitter_y = random.uniform(-5, 5)
             
             # Добавляем координаты в данные узла для использования при рендеринге
@@ -1624,9 +2291,87 @@ class GraphBuilder:
             node['x'] = x + jitter_x
             node['y'] = y + jitter_y
             
+            # Добавляем визуальное отображение уровня иерархии
+            if 'style' not in node:
+                node['style'] = {}
+            
+            # Градиент цветов в зависимости от уровня
+            colors = ['#FF9C6E', '#91D5FF', '#B7EB8F', '#D3ADF7', '#FFEC3D', '#FFD6E7']
+            color_index = min(level, len(colors) - 1)
+            
+            # Сохраняем оригинальный цвет, если он был специально назначен
+            if 'fill' not in node['style']:
+                node['style']['fill'] = colors[color_index]
+            
             # Сохраняем иерархическую информацию для дополнительной обработки
             node['style']['level'] = level
             node['style']['position'] = horizontal_position
             
             # Увеличиваем счетчик для этого уровня
             level_counts[level] += 1
+            
+    def _sort_nodes_at_level(self, level_nodes, edges):
+        """
+        Сортирует узлы на одном уровне так, чтобы связанные узлы были ближе друг к другу.
+        Это улучшает визуальное восприятие иерархической структуры.
+        
+        Параметры:
+        - level_nodes: список узлов на одном уровне
+        - edges: список всех рёбер графа
+        
+        Возвращает:
+        - Отсортированный список узлов
+        """
+        # Создаем словарь связанности для каждого узла
+        connections = {}
+        node_ids = [node['id'] for node in level_nodes]
+        
+        for node_id in node_ids:
+            connections[node_id] = set()
+        
+        # Заполняем связи
+        for edge in edges:
+            source = edge['source']
+            target = edge['target']
+            
+            if source in connections and target in connections:
+                connections[source].add(target)
+                connections[target].add(source)
+        
+        # Сортируем узлы так, чтобы сильно связанные были рядом
+        # Начинаем с узла, имеющего наибольшее число связей
+        if not node_ids:
+            return level_nodes
+            
+        # Находим узел с наибольшим числом связей
+        start_node_id = max(connections.items(), key=lambda x: len(x[1]))[0]
+        sorted_ids = [start_node_id]
+        remaining_ids = set(node_ids) - {start_node_id}
+        
+        # Добавляем оставшиеся узлы в порядке близости (по числу общих связей)
+        while remaining_ids:
+            current_id = sorted_ids[-1]
+            next_id = None
+            max_common = -1
+            
+            for node_id in remaining_ids:
+                common_connections = len(connections[current_id].intersection(connections[node_id]))
+                if common_connections > max_common:
+                    max_common = common_connections
+                    next_id = node_id
+            
+            if next_id:
+                sorted_ids.append(next_id)
+                remaining_ids.remove(next_id)
+            else:
+                # Если нет связанных, берем следующий с максимальным числом связей
+                next_id = max([(nid, len(connections[nid])) for nid in remaining_ids],
+                              key=lambda x: x[1])[0]
+                sorted_ids.append(next_id)
+                remaining_ids.remove(next_id)
+        
+        # Создаем отображение id -> node
+        id_to_node = {node['id']: node for node in level_nodes}
+        
+        # Возвращаем отсортированный список узлов
+        return [id_to_node[node_id] for node_id in sorted_ids if node_id in id_to_node]

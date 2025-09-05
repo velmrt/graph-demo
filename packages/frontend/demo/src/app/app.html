@@ -1,7 +1,6 @@
 <div class="app-container">
   <div class="control-panel">
     <h1>Визуализация кода</h1>
-
     <div class="form-group">
       <label for="directory">Директория для анализа:</label>
       <input
@@ -12,7 +11,7 @@
         class="form-control"
       >
     </div>
-    
+
     <div class="form-group">
       <label for="githubRepo">GitHub репозиторий:</label>
       <input
@@ -23,7 +22,7 @@
         class="form-control"
       >
     </div>
-    
+
     <div class="form-group toggle-group">
       <label>Тип графа:</label>
       <div class="radio-group">
@@ -46,6 +45,16 @@
             (change)="graphType.set('import')"
           >
           По импортам
+        </label>
+        <label class="radio-label">
+          <input
+            type="radio"
+            name="graphType"
+            [value]="'function_call'"
+            [checked]="graphType() === 'function_call'"
+            (change)="graphType.set('function_call')"
+          >
+          По вызовам функций
         </label>
       </div>
     </div>
@@ -75,10 +84,63 @@
     <div class="graph-info">
       @if (graphData()) {
         <div class="graph-type-info">
-          <h3>{{ graphType() === 'file' ? 'Граф структуры файлов' : 'Граф импортов' }}</h3>
+          <h3>
+            {{
+              graphType() === 'file'
+                ? 'Иерархический граф структуры файлов'
+                : (graphType() === 'import'
+                  ? 'Иерархический граф импортов'
+                  : 'Иерархический граф вызовов функций')
+            }}
+          </h3>
+          <div class="graph-description" *ngIf="graphDescription()">
+            <p>{{ graphDescription() }}</p>
+          </div>
           <button (click)="toggleGraphType()" class="btn secondary toggle-btn">
-            Переключить на {{ graphType() === 'file' ? 'импорты' : 'структуру файлов' }}
+            Переключить граф
           </button>
+        </div>
+
+        <!-- Легенда для графа -->
+        <div class="graph-legend">
+          <h4>Легенда</h4>
+          <div class="legend-items">
+            @if (graphType() === 'file') {
+              <div class="legend-item"><span class="color-box" style="background-color: #91D5FF;"></span> Директория</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #B7EB8F;"></span> Файл</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #FFD591;"></span> Класс</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #ADC6FF;"></span> Функция</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #D3ADF7;"></span> Метод</div>
+              <div class="legend-item"><span class="arrow-box">→</span> Связь "содержит"</div>
+            }
+            @else if (graphType() === 'import') {
+              <div class="legend-item"><span class="color-box" style="background-color: #B7EB8F;"></span> Python файл</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #FFD591;"></span> JavaScript файл</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #ADC6FF;"></span> TypeScript файл</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #D3ADF7;"></span> Другой файл</div>
+              <div class="legend-item"><span class="arrow-box">→</span> Направление импорта</div>
+              <div class="legend-item"><span class="level-box">(L0)</span> Независимый модуль</div>
+              <div class="legend-item"><span class="level-box">(L1+)</span> Зависимый модуль</div>
+            }
+            @else {
+              <div class="legend-item"><span class="color-box" style="background-color: #FF9C6E;"></span> Точка входа</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #ADC6FF;"></span> Функция</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #D3ADF7;"></span> Метод</div>
+              <div class="legend-item"><span class="color-box" style="background-color: #FFD591;"></span> Класс</div>
+              <div class="legend-item"><span class="arrow-box">→</span> Направление вызова</div>
+              <div class="legend-item"><span class="level-box">(L0)</span> Корневая функция</div>
+              <div class="legend-item"><span class="level-box">(L1+)</span> Вызываемая функция</div>
+            }
+          </div>
+
+          <div class="hierarchy-info">
+            <h4>Иерархические уровни</h4>
+            <p>
+              Узлы расположены по вертикальным уровням:
+              верхние уровни - корневые элементы (папки, независимые модули, точки входа),
+              нижние уровни - зависимые элементы (вложенные файлы, импортируемые модули, вызываемые функции).
+            </p>
+          </div>
         </div>
       }
     </div>

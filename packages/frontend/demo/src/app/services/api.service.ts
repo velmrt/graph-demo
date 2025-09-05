@@ -10,8 +10,13 @@ export interface GraphResponse {
     graph: {
       nodes: any[];
       edges: any[];
+      metadata?: {
+        type: string;
+        description: string;
+        legend: {type: string; color: string; label: string}[];
+      };
     };
-    graphType?: 'file' | 'import'; // Тип графа: по файлам или по импортам
+    graphType?: 'file' | 'import' | 'function_call'; // Тип графа: по файлам, импортам или вызовам функций
   };
   error?: string;
 }
@@ -35,7 +40,7 @@ export class ApiService {
    * Получает данные графа для указанной директории
    * @param directory Путь к директории для анализа
    */
-  getGraph(directory: string, graphType: 'file' | 'import' = 'file'): Observable<GraphResponse> {
+  getGraph(directory: string, graphType: 'file' | 'import' | 'function_call' = 'file'): Observable<GraphResponse> {
     return this.http.post<GraphResponse>(`${this.apiUrl}/graph`, { directory, graph_type: graphType });
   }
   
@@ -43,7 +48,7 @@ export class ApiService {
    * Получает данные графа для указанного GitHub репозитория
    * @param repoUrl URL GitHub репозитория
    */
-  getGraphFromGitHub(repoUrl: string, graphType: 'file' | 'import' = 'file'): Observable<GraphResponse> {
+  getGraphFromGitHub(repoUrl: string, graphType: 'file' | 'import' | 'function_call' = 'file'): Observable<GraphResponse> {
     return this.http.post<GraphResponse>(`${this.apiUrl}/github-graph`, { repoUrl, graph_type: graphType });
   }
 

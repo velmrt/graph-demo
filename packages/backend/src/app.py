@@ -76,7 +76,7 @@ def get_graph():
     data = request.json
     directory = data.get('directory')
     # Параметры для определения типа графа
-    graph_type = data.get('graph_type', 'file')  # По умолчанию файловый граф
+    graph_type = data.get('graph_type', 'file')  # По умолчанию файловый граф ('file', 'import', 'function_call')
     tree_view = data.get('tree_view', False)  # По умолчанию обычный граф, не древовидный
     
     if not directory or not os.path.exists(directory):
@@ -107,9 +107,8 @@ def get_graph():
         # Создаем построитель графа и генерируем граф
         try:
             graph_builder = GraphBuilder()
-            # Определяем тип графа на основе параметров
-            import_based = graph_type.lower() == 'import'
-            graph = graph_builder.build_graph(file_tree, parsed_files, import_based, tree_view)
+            # Передаем тип графа напрямую
+            graph = graph_builder.build_graph(file_tree, parsed_files, graph_type.lower(), tree_view)
         except Exception as e:
             print(f"Ошибка при построении графа: {e}")
             traceback.print_exc()
@@ -132,7 +131,7 @@ def get_graph():
                 'fileTree': file_tree,
                 'parsedFiles': parsed_files,
                 'graph': graph,
-                'graphType': 'tree' if tree_view else ('import' if import_based else 'file')
+                'graphType': 'tree' if tree_view else graph_type.lower()
             }
         })
     except Exception as e:
@@ -238,8 +237,7 @@ def get_github_graph():
                 # Для GitHub репозиториев используем тоже выбранные параметры графа
                 graph_type = data.get('graph_type', 'file')
                 tree_view = data.get('tree_view', False)
-                import_based = graph_type.lower() == 'import'
-                graph = graph_builder.build_graph(file_tree, parsed_files, import_based, tree_view)
+                graph = graph_builder.build_graph(file_tree, parsed_files, graph_type.lower(), tree_view)
             except Exception as e:
                 print(f"Ошибка при построении графа: {e}")
                 traceback.print_exc()
@@ -262,7 +260,7 @@ def get_github_graph():
                     'fileTree': file_tree,
                     'parsedFiles': parsed_files,
                     'graph': graph,
-                    'graphType': 'tree' if tree_view else ('import' if import_based else 'file'),
+                    'graphType': 'tree' if tree_view else graph_type.lower(),
                     'repoInfo': {
                         'owner': owner,
                         'name': repo_name,

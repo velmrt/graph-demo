@@ -22,8 +22,12 @@ export class App implements AfterViewInit {
   loading = signal(false);
   error = signal<string | null>(null);
   graphData = signal<any | null>(null);
-  graphType = signal<'file' | 'import'>('file'); // Добавляем тип графа
+  graphType = signal<'file' | 'import' | 'function_call'>('file');
   graph: Graph | null = null;
+  
+  // Метаданные графа и легенда
+  graphMetadata = signal<any | null>(null);
+  graphDescription = signal<string>('');
 
   ngAfterViewInit() {
     // Инициализируем граф без данных
@@ -36,12 +40,17 @@ export class App implements AfterViewInit {
   initGraph() {
     if (!this.container) return;
 
+    // Создаем граф с адаптивным размером
+    const containerWidth = this.container.nativeElement.parentElement.clientWidth || 800;
+    const containerHeight = window.innerHeight - 50 || 800;
+    
+    // Используем приведение типов для обхода ограничений типов G6
     this.graph = new Graph({
       container: this.container.nativeElement,
-      width: 800,
-      height: 2000,
+      width: containerWidth,
+      height: containerHeight,
       behaviors: ['drag-canvas', 'zoom-canvas', 'drag-element'],
-    });
+    } as any);
 
     // Если есть данные, отображаем их
     if (this.graphData()) {
@@ -55,18 +64,35 @@ export class App implements AfterViewInit {
   renderGraph(response: GraphResponse) {
     if (!this.graph || !response.success || !response.data) return;
 
+    // Сохраняем метаданные графа, если они есть
+    const metadata = (response.data.graph as any).metadata;
+    if (metadata) {
+      this.graphMetadata.set(metadata);
+      this.graphDescription.set(metadata.description || '');
+    }
+    
     const graphData = response.data.graph;
-
-    // Преобразуем данные для корректной отрисовки
+    
+    // Преобразуем данные для корректной отрисовки с учетом иерархии
     const nodes = graphData.nodes.map(node => {
-      const isDirectory = node.type === 'directory';
-
       // Определяем форму и цвет узла в зависимости от типа графа и типа узла
       let nodeType = 'rect';
-      let nodeSize = [150, 50];
+      let nodeSize = [180, 50];
       let nodeFill = '#C6E5FF';
-
-      // Определяем тип узла и его стиль на основе данных и типа графа
+      let nodeStroke = '#5B8FF9';
+      let lineWidth = 1;
+      let labelFontSize = 12;
+      
+      // Проверяем, есть ли в узле позиция в иерархии
+      const hasHierarchyLevel = node.hierarchyLevel !== undefined ||
+                               (node.style && node.style.level !== undefined);
+      
+      // Получаем уровень иерархии
+      const hierarchyLevel = node.hierarchyLevel !== undefined ?
+                            node.hierarchyLevel :
+                            (node.style && node.style.level !== undefined ? node.style.level : 0);
+                            
+      // Используем метаданные для определения стилей
       if (response.data?.graphType === 'import') {
         // Для графа импортов все узлы - файлы
         nodeType = 'rect';
@@ -81,6 +107,28 @@ export class App implements AfterViewInit {
           nodeFill = '#ADC6FF'; // Синий для TypeScript
         } else {
           nodeFill = '#D3ADF7'; // Фиолетовый для других типов
+        }
+      } else if (response.data?.graphType === 'function_call') {
+        // Для графа вызовов функций
+        nodeType = 'rect';
+        nodeSize = [180, 40];
+        
+        // Разные цвета для функций и методов
+        if (node.type === 'function') {
+          nodeFill = '#ADC6FF'; // Синий для функций
+        } else if (node.type === 'method') {
+          nodeFill = '#D3ADF7'; // Фиолетовый для методов
+        } else if (node.type === 'function_call') {
+          nodeFill = '#FFA39E'; // Красноватый для вызовов функций
+          nodeType = 'diamond';
+          nodeSize = [80, 80];
+        } else {
+          nodeFill = '#FFD591'; // Оранжевый для других типов
+        }
+        
+        // Добавляем информацию о файле к метке, если она доступна
+        if (node.fileName) {
+          node.label = `${node.label} (${node.fileName})`;
         }
       } else {
         // Для файлового графа используем тип из данных
@@ -101,50 +149,121 @@ export class App implements AfterViewInit {
         }
       }
 
+      // Применяем пользовательские стили из данных, если они есть
+      if (node.style) {
+        if (node.style.fill) nodeFill = node.style.fill;
+        if (node.style.stroke) nodeStroke = node.style.stroke;
+        if (node.style.lineWidth) lineWidth = node.style.lineWidth;
+      }
+      
+      // Повышаем визуальную значимость узлов верхних уровней
+      if (hasHierarchyLevel) {
+        // Больший размер и яркость для узлов верхних уровней
+        const levelFactor = Math.max(1, 1.2 - hierarchyLevel * 0.1);
+        nodeSize = [nodeSize[0] * levelFactor, nodeSize[1] * levelFactor];
+        labelFontSize = 12 + (3 - Math.min(3, hierarchyLevel));
+        lineWidth = 1 + (3 - Math.min(3, hierarchyLevel)) * 0.5;
+      }
+
+      // Сохраняем оригинальные координаты для иерархической структуры
+      let x = node.x;
+      let y = node.y;
+      
       return {
         id: node.id,
         label: node.label || 'Без названия',
         type: nodeType,
         size: nodeSize,
+        // Используем координаты из бэкенда, если они есть
+        x: x !== undefined ? x : undefined,
+        y: y !== undefined ? y : undefined,
+        // Сохраняем информацию об иерархическом уровне
+        hierarchyLevel: hierarchyLevel,
         style: {
           labelText: node.label,
           fill: nodeFill,
-          stroke: '#5B8FF9',
-          lineWidth: 1,
-          radius: 6, // скругленные углы
+          stroke: nodeStroke,
+          lineWidth: lineWidth,
+          radius: 6,
+          // Добавляем тень для визуального выделения уровня
+          shadowColor: hasHierarchyLevel ? 'rgba(0,0,0,0.2)' : undefined,
+          shadowBlur: hasHierarchyLevel ? (4 - Math.min(3, hierarchyLevel)) * 5 : undefined,
         },
         labelCfg: {
           position: 'center',
           style: {
-            fontSize: 14,
+            fontSize: labelFontSize,
             fill: '#000',
-            fontWeight: 500,
+            fontWeight: hierarchyLevel === 0 ? 'bold' : 500,
           },
         },
       };
     });
 
-    // уничтожаем старый граф
+    // Уничтожаем старый граф
     if (this.graph) {
       this.graph.destroy();
     }
+    
+    // Обрабатываем рёбра, применяя стили и направления
+    const edges = graphData.edges.map(edge => {
+      // Настраиваем стиль рёбер для наглядного отображения направления зависимостей
+      const edgeStyle = edge.style || {};
+      
+      // Установка стрелок для всех рёбер
+      edgeStyle.endArrow = edgeStyle.endArrow !== undefined ? edgeStyle.endArrow : true;
+      edgeStyle.lineWidth = edgeStyle.lineWidth || 1.5;
+      edgeStyle.stroke = edgeStyle.stroke || '#1890FF';
+      edgeStyle.endArrowSize = edgeStyle.endArrowSize || 8;
+      
+      // Определяем тип ребра
+      const edgeType = edge.isTreeEdge ? 'cubic-horizontal' : 'polyline';
+      
+      // Определяем подпись для ребра
+      const label = edge.label || '';
+      
+      return {
+        ...edge,
+        type: edgeType,
+        style: edgeStyle,
+        label: label,
+        labelCfg: {
+          autoRotate: true,
+          style: {
+            fill: '#666',
+            fontSize: 10,
+          },
+        }
+      };
+    });
+    
+    // Создаём новый граф с настройками в зависимости от типа графа
+    // Для всех типов используем dagre (иерархический) макет, но с разными настройками
+    const layoutConfig = {
+      type: 'dagre', // Иерархический макет для всех типов графов
+      rankdir: 'TB',  // Направление сверху вниз
+      align: 'UL',    // Выравнивание
+      nodesep: 80,    // Расстояние между узлами на одном уровне
+      ranksep: 100,   // Расстояние между уровнями
+      controlPoints: true,  // Добавляет точки контроля для плавных кривых
+    };
+    
+    // Адаптируем размер графа к размеру контейнера
+    const containerWidth = this.container!.nativeElement.parentElement.clientWidth || 800;
+    const containerHeight = window.innerHeight - 50 || 800;
 
-    // создаём новый граф
+    // Используем приведение типов для обхода ограничений типов G6
     this.graph = new Graph({
       container: this.container!.nativeElement,
-      width: 800,
-      height: 600,
+      width: containerWidth,
+      height: containerHeight,
       behaviors: ['drag-canvas', 'zoom-canvas', 'drag-element'],
-      layout: {
-        type: 'force',
-        preventOverlap: true,
-        linkDistance: 120,
-      },
+      layout: layoutConfig,
       data: {
         nodes,
-        edges: graphData.edges,
+        edges: edges,
       },
-    });
+    } as any);
     this.graph.render();
     this.graph.fitView();
 
@@ -253,8 +372,18 @@ export class App implements AfterViewInit {
    * Переключение типа графа и обновление данных
    */
   toggleGraphType() {
-    // Переключаем тип графа
-    const newType = this.graphType() === 'file' ? 'import' : 'file';
+    // Циклически переключаем тип графа между тремя вариантами
+    const currentType = this.graphType();
+    let newType: 'file' | 'import' | 'function_call';
+    
+    if (currentType === 'file') {
+      newType = 'import';
+    } else if (currentType === 'import') {
+      newType = 'function_call';
+    } else {
+      newType = 'file';
+    }
+    
     this.graphType.set(newType);
 
     // Если у нас уже есть данные, повторно запрашиваем граф с новым типом
