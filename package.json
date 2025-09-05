@@ -1,0 +1,23 @@
+{
+  "name": "code-parser-visualizer",
+  "version": "1.0.0",
+  "description": "Проект для анализа кодовой базы с помощью tree-sitter и визуализации в виде графа",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "start:backend": "cd packages/backend && python3 run.py",
+    "start:frontend": "cd packages/frontend/demo && pnpm run start",
+    "dev": "concurrently \"pnpm run start:backend\" \"pnpm run start:frontend\"",
+    "install:all": "pnpm install && pnpm run install:backend && pnpm run install:frontend",
+    "install:backend": "cd packages/backend && pip install -r requirements.txt",
+    "install:frontend": "cd packages/frontend/demo && pnpm install"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  },
+  "dependencies": {
+    "@antv/g6": "^5.0.49"
+  }
+}

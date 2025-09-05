@@ -1,0 +1,87 @@
+<div class="app-container">
+  <div class="control-panel">
+    <h1>Визуализация кода</h1>
+
+    <div class="form-group">
+      <label for="directory">Директория для анализа:</label>
+      <input
+        type="text"
+        id="directory"
+        [(ngModel)]="directory"
+        placeholder="/path/to/your/project"
+        class="form-control"
+      >
+    </div>
+    
+    <div class="form-group">
+      <label for="githubRepo">GitHub репозиторий:</label>
+      <input
+        type="text"
+        id="githubRepo"
+        [(ngModel)]="githubRepo"
+        placeholder="https://github.com/username/repo"
+        class="form-control"
+      >
+    </div>
+    
+    <div class="form-group toggle-group">
+      <label>Тип графа:</label>
+      <div class="radio-group">
+        <label class="radio-label">
+          <input
+            type="radio"
+            name="graphType"
+            [value]="'file'"
+            [checked]="graphType() === 'file'"
+            (change)="graphType.set('file')"
+          >
+          По структуре файлов
+        </label>
+        <label class="radio-label">
+          <input
+            type="radio"
+            name="graphType"
+            [value]="'import'"
+            [checked]="graphType() === 'import'"
+            (change)="graphType.set('import')"
+          >
+          По импортам
+        </label>
+      </div>
+    </div>
+
+    <div class="button-group">
+      <button (click)="fetchGraph()" class="btn primary">Построить граф из директории</button>
+      <button (click)="fetchGraphFromGitHub()" class="btn primary">Построить граф из GitHub</button>
+      <button (click)="checkApiHealth()" class="btn secondary">Проверить API</button>
+    </div>
+
+    @if (loading()) {
+      <div class="loader">
+        Загрузка...
+      </div>
+    }
+
+    @if (error()) {
+      <div class="error">
+        {{ error() }}
+      </div>
+    }
+
+
+  </div>
+
+  <div class="graph-container">
+    <div class="graph-info">
+      @if (graphData()) {
+        <div class="graph-type-info">
+          <h3>{{ graphType() === 'file' ? 'Граф структуры файлов' : 'Граф импортов' }}</h3>
+          <button (click)="toggleGraphType()" class="btn secondary toggle-btn">
+            Переключить на {{ graphType() === 'file' ? 'импорты' : 'структуру файлов' }}
+          </button>
+        </div>
+      }
+    </div>
+    <div #container class="g6-container"></div>
+  </div>
+</div>
