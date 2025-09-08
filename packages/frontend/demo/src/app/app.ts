@@ -17,14 +17,14 @@ export class App implements AfterViewInit {
   private apiService = inject(ApiService);
 
   // Состояние компонента
-  directory = signal('/Users/slavavysotskiy/projects/pars-demo/packages/frontend/demo/src');
+  directory = signal('');
   githubRepo = signal('');
   loading = signal(false);
   error = signal<string | null>(null);
   graphData = signal<any | null>(null);
   graphType = signal<'file' | 'import' | 'function_call'>('file');
   graph: Graph | null = null;
-  
+
   // Метаданные графа и легенда
   graphMetadata = signal<any | null>(null);
   graphDescription = signal<string>('');
@@ -43,7 +43,7 @@ export class App implements AfterViewInit {
     // Создаем граф с адаптивным размером
     const containerWidth = this.container.nativeElement.parentElement.clientWidth || 800;
     const containerHeight = window.innerHeight - 50 || 800;
-    
+
     // Используем приведение типов для обхода ограничений типов G6
     this.graph = new Graph({
       container: this.container.nativeElement,
@@ -70,9 +70,9 @@ export class App implements AfterViewInit {
       this.graphMetadata.set(metadata);
       this.graphDescription.set(metadata.description || '');
     }
-    
+
     const graphData = response.data.graph;
-    
+
     // Преобразуем данные для корректной отрисовки с учетом иерархии
     const nodes = graphData.nodes.map(node => {
       // Определяем форму и цвет узла в зависимости от типа графа и типа узла
@@ -82,16 +82,16 @@ export class App implements AfterViewInit {
       let nodeStroke = '#5B8FF9';
       let lineWidth = 1;
       let labelFontSize = 12;
-      
+
       // Проверяем, есть ли в узле позиция в иерархии
       const hasHierarchyLevel = node.hierarchyLevel !== undefined ||
                                (node.style && node.style.level !== undefined);
-      
+
       // Получаем уровень иерархии
       const hierarchyLevel = node.hierarchyLevel !== undefined ?
                             node.hierarchyLevel :
                             (node.style && node.style.level !== undefined ? node.style.level : 0);
-                            
+
       // Используем метаданные для определения стилей
       if (response.data?.graphType === 'import') {
         // Для графа импортов все узлы - файлы
@@ -112,7 +112,7 @@ export class App implements AfterViewInit {
         // Для графа вызовов функций
         nodeType = 'rect';
         nodeSize = [180, 40];
-        
+
         // Разные цвета для функций и методов
         if (node.type === 'function') {
           nodeFill = '#ADC6FF'; // Синий для функций
@@ -125,7 +125,7 @@ export class App implements AfterViewInit {
         } else {
           nodeFill = '#FFD591'; // Оранжевый для других типов
         }
-        
+
         // Добавляем информацию о файле к метке, если она доступна
         if (node.fileName) {
           node.label = `${node.label} (${node.fileName})`;
@@ -155,7 +155,7 @@ export class App implements AfterViewInit {
         if (node.style.stroke) nodeStroke = node.style.stroke;
         if (node.style.lineWidth) lineWidth = node.style.lineWidth;
       }
-      
+
       // Повышаем визуальную значимость узлов верхних уровней
       if (hasHierarchyLevel) {
         // Больший размер и яркость для узлов верхних уровней
@@ -168,7 +168,7 @@ export class App implements AfterViewInit {
       // Сохраняем оригинальные координаты для иерархической структуры
       let x = node.x;
       let y = node.y;
-      
+
       return {
         id: node.id,
         label: node.label || 'Без названия',
@@ -204,24 +204,24 @@ export class App implements AfterViewInit {
     if (this.graph) {
       this.graph.destroy();
     }
-    
+
     // Обрабатываем рёбра, применяя стили и направления
     const edges = graphData.edges.map(edge => {
       // Настраиваем стиль рёбер для наглядного отображения направления зависимостей
       const edgeStyle = edge.style || {};
-      
+
       // Установка стрелок для всех рёбер
       edgeStyle.endArrow = edgeStyle.endArrow !== undefined ? edgeStyle.endArrow : true;
       edgeStyle.lineWidth = edgeStyle.lineWidth || 1.5;
       edgeStyle.stroke = edgeStyle.stroke || '#1890FF';
       edgeStyle.endArrowSize = edgeStyle.endArrowSize || 8;
-      
+
       // Определяем тип ребра
       const edgeType = edge.isTreeEdge ? 'cubic-horizontal' : 'polyline';
-      
+
       // Определяем подпись для ребра
       const label = edge.label || '';
-      
+
       return {
         ...edge,
         type: edgeType,
@@ -236,7 +236,7 @@ export class App implements AfterViewInit {
         }
       };
     });
-    
+
     // Создаём новый граф с настройками в зависимости от типа графа
     // Для всех типов используем dagre (иерархический) макет, но с разными настройками
     const layoutConfig = {
@@ -247,7 +247,7 @@ export class App implements AfterViewInit {
       ranksep: 100,   // Расстояние между уровнями
       controlPoints: true,  // Добавляет точки контроля для плавных кривых
     };
-    
+
     // Адаптируем размер графа к размеру контейнера
     const containerWidth = this.container!.nativeElement.parentElement.clientWidth || 800;
     const containerHeight = window.innerHeight - 50 || 800;
@@ -375,7 +375,7 @@ export class App implements AfterViewInit {
     // Циклически переключаем тип графа между тремя вариантами
     const currentType = this.graphType();
     let newType: 'file' | 'import' | 'function_call';
-    
+
     if (currentType === 'file') {
       newType = 'import';
     } else if (currentType === 'import') {
@@ -383,7 +383,7 @@ export class App implements AfterViewInit {
     } else {
       newType = 'file';
     }
-    
+
     this.graphType.set(newType);
 
     // Если у нас уже есть данные, повторно запрашиваем граф с новым типом
